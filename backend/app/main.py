@@ -64,6 +64,7 @@ class SystemState:
         self.train_df: pd.DataFrame = pd.DataFrame()
         self.model_comparison: Optional[List[Dict[str, Any]]] = None
         self.raw_dataset_metadata: Optional[Dict[str, Any]] = None
+        self.data_example: Optional[Dict[str, Dict[str, Any]]] = None
 
         # Runtime cache only. Permanent history is stored in SQLite.
         self.simulated_history: List[Dict[str, Any]] = []
@@ -254,8 +255,11 @@ def get_data_summary() -> Dict[str, Any]:
             "imbalance_ratio": round(legitimate / fraud, 2) if fraud else None,
         }
 
-    raw_example: Dict[str, Any] = {}
-    engineered_example: Dict[str, Any] = {}
+    cached_example = state.data_example or {}
+    raw_example: Dict[str, Any] = dict(cached_example.get("raw_example", {}))
+    engineered_example: Dict[str, Any] = dict(
+        cached_example.get("engineered_example", {})
+    )
     raw_data_path = DATA_DIR / "transactiondata.csv"
     if state.raw_dataset_metadata is None and raw_data_path.exists():
         total_rows = 0
@@ -336,6 +340,53 @@ def get_data_summary() -> Dict[str, Any]:
                 ),
                 4,
             ),
+        }
+
+    if not raw_example:
+        # The deployed repo ships the processed train/test files, not the
+        # large raw transactiondata.csv, so derive the example row from
+        # them. A fraud row shows the engineered signals best. The raw
+        # "type" field was one-hot encoded during preprocessing, so it is
+        # reconstructed from type_TRANSFER.
+        def clean_value(value: Any) -> Any:
+            value = value.item() if hasattr(value, "item") else value
+            if isinstance(value, float):
+                value = round(value, 2)
+                return int(value) if value.is_integer() else value
+            return value
+
+        for frame in (state.test_df, state.train_df):
+            if frame.empty:
+                continue
+            candidates = frame
+            if "isFraud" in frame and (frame["isFraud"] == 1).any():
+                candidates = frame[frame["isFraud"] == 1]
+            row = candidates.iloc[0]
+            raw_example = {
+                "type": (
+                    "TRANSFER"
+                    if int(row.get("type_TRANSFER", 1)) == 1
+                    else "CASH_OUT"
+                )
+            }
+            raw_example.update(
+                {
+                    field: clean_value(row[field])
+                    for field in raw_fields[1:]
+                    if field in row
+                }
+            )
+            engineered_example = {
+                feature["name"]: clean_value(row[feature["name"]])
+                for feature in engineered_features
+                if feature["name"] in row
+            }
+            break
+
+    if raw_example and state.data_example is None:
+        state.data_example = {
+            "raw_example": raw_example,
+            "engineered_example": engineered_example,
         }
 
     return {
