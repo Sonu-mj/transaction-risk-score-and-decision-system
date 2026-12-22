@@ -12,3 +12,7 @@ dummy.py
 \package-lock.json
 \node_modules
 *.db
+
+!backend/data/train.csv
+!backend/data/test.csv
+!backend/models/*.pkl
